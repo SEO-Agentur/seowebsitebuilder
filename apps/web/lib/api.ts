@@ -166,6 +166,12 @@ export const api = {
     const headers = new Headers({ "content-type": "application/json" });
     const t = token();
     if (t) headers.set("authorization", `Bearer ${t}`);
+    // VIP pass — set by visiting "/?infinity" within the last 24h. Bypasses
+    // the per-user trial-pool cap. Daily $ cap still enforced server-side.
+    if (typeof window !== "undefined") {
+      const until = parseInt(localStorage.getItem("seo_vip_until") || "0", 10);
+      if (until > Date.now()) headers.set("x-seo-vip", "1");
+    }
     const res = await fetch(`${ORCH}/llm/chat`, {
       method: "POST",
       headers,

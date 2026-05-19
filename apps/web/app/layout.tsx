@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import { VipPass } from "@/components/vip-pass";
 
 const SITE = "https://seowebsitesbuilder.com";
 const TITLE = "Seowebsitesbuilder — SEO-Perfect Sites in Minutes";
@@ -75,7 +76,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           dangerouslySetInnerHTML={{ __html: JSON.stringify([ORG_LD, SOFTWARE_LD]) }}
         />
       </head>
-      <body>{children}</body>
+      <body>
+        <VipPass />
+        {children}
+      </body>
     </html>
   );
 }

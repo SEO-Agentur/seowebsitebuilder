@@ -69,7 +69,10 @@ llmRouter.post("/chat", async (req: AuthedRequest, res: Response) => {
   // === Trial fallback when no BYOK key configured ===
   if (!row) {
     const cfg = await trial.getConfig();
-    const avail = await trial.checkAvailability(req.user!.id, cfg);
+    // VIP bypass: visitor came in via /?infinity within the last 24h.
+    // Skips the per-user cap; daily $ cap still applies.
+    const vipBypass = req.headers["x-seo-vip"] === "1";
+    const avail = await trial.checkAvailability(req.user!.id, cfg, { vipBypass });
     if (!avail.available) {
       return res.status(503).json({
         error: avail.reason || "No AI key configured. Add one at /settings before using the assistant.",

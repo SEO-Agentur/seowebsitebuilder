@@ -31,10 +31,25 @@ interface Props {
 
 const FENCE_RE = /```([\w.+-]*)\s*(?:path=)?["']?([^\n"']+?)["']?\n([\s\S]*?)```/g;
 
-function systemPrompt(framework: string, backend: string, files: string[]): string {
+function systemPrompt(framework: string, backend: string, files: string[], masterPrompt: string): string {
+  const masterBlock = masterPrompt.trim()
+    ? `═══════════════════════════════════════════════════════════════════════════════
+MASTER PROMPT — set by the user at the start of this build session
+═══════════════════════════════════════════════════════════════════════════════
+
+The user's original brief for this project (treat as the source of truth — every
+change you make must remain compatible with this. If a later message contradicts
+the master prompt, surface the conflict and ask before proceeding):
+
+"""
+${masterPrompt.trim()}
+"""
+
+`
+    : "";
   return `You are the build assistant for Seowebsitesbuilder — a no-code platform that produces SEO-perfect websites. Every page you create or edit MUST score 100/100 on our 12-check SEO engine. This is the product's whole promise.
 
-Project: ${framework} framework, ${backend} backend.
+${masterBlock}Project: ${framework} framework, ${backend} backend.
 File tree (${files.length} files):
 ${files.slice(0, 80).map((f) => "  " + f).join("\n")}${files.length > 80 ? `\n  ...and ${files.length - 80} more` : ""}
 
@@ -124,6 +139,12 @@ const PROVIDER_LABELS: Record<string, string> = {
 export function ChatPanel({ projectId, framework, backend, files, readFile, applyEdit, onChange, initialDraft }: Props) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState(initialDraft || "");
+  /** Master prompt: the first message the user sent for this project, kept in
+   *  localStorage so it survives reloads. Threaded into every system prompt
+   *  going forward so the AI always references the original brief. */
+  const [masterPrompt, setMasterPrompt] = useState<string>("");
+  const [editingMaster, setEditingMaster] = useState<boolean>(false);
+  const [masterDraft, setMasterDraft] = useState<string>("");
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingEdits, setPendingEdits] = useState<FileEdit[]>([]);
@@ -190,6 +211,29 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [messages, streaming]);
 
+  // Master prompt: load from localStorage on mount. If no stored one exists
+  // but we have an initialDraft (e.g. from onboarding), seed it from that.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const key = `seo_master_prompt_${projectId}`;
+    const stored = localStorage.getItem(key);
+    if (stored && stored.trim()) {
+      setMasterPrompt(stored);
+    } else if (initialDraft && initialDraft.trim()) {
+      setMasterPrompt(initialDraft);
+      localStorage.setItem(key, initialDraft);
+    }
+  }, [projectId, initialDraft]);
+
+  function persistMasterPrompt(next: string) {
+    setMasterPrompt(next);
+    if (typeof window !== "undefined") {
+      const key = `seo_master_prompt_${projectId}`;
+      if (next.trim()) localStorage.setItem(key, next);
+      else localStorage.removeItem(key);
+    }
+  }
+
   useEffect(() => {
     api.listAiKeys()
       .then((r) => {
@@ -231,8 +275,15 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
     setError(null);
     setInput("");
 
+    // Capture the master prompt on the first message of the session.
+    let effectiveMaster = masterPrompt;
+    if (!effectiveMaster.trim() && messages.length === 0) {
+      effectiveMaster = trimmed;
+      persistMasterPrompt(trimmed);
+    }
+
     const userMsg: Message = { role: "user", content: trimmed };
-    const sysMsg: Message = { role: "system", content: systemPrompt(framework, backend, files) };
+    const sysMsg: Message = { role: "system", content: systemPrompt(framework, backend, files, effectiveMaster) };
 
     // If the user mentions a file, include its current content so the model edits the real source.
     let augmented = trimmed;
@@ -389,6 +440,66 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
         <div className="bg-accent/5 border-b border-black/5 px-3 py-2 text-xs text-muted">
           You&apos;re on the free trial pool — limited prompts on our key.{" "}
           <Link href="/settings" className="text-accent font-medium hover:underline">Add your own AI key</Link> for unlimited usage.
+        </div>
+      )}
+
+      {(masterPrompt.trim() || editingMaster) && (
+        <div className="border-b border-black/5 bg-amber-50/60 px-3 py-2 text-xs">
+          {editingMaster ? (
+            <div className="space-y-2">
+              <div className="text-[10px] uppercase tracking-wider text-amber-800 font-medium">
+                📌 Master prompt — project brief
+              </div>
+              <textarea
+                value={masterDraft}
+                onChange={(e) => setMasterDraft(e.target.value)}
+                rows={5}
+                placeholder="The original brief for this build. The AI references this on every turn."
+                className="w-full text-xs px-2 py-1.5 border border-amber-300 rounded outline-none focus:border-amber-500 bg-white resize-none"
+              />
+              <div className="flex gap-2">
+                <button
+                  onClick={() => { persistMasterPrompt(masterDraft); setEditingMaster(false); }}
+                  className="bg-ink text-white text-xs px-3 py-1 rounded font-medium"
+                >
+                  Save
+                </button>
+                <button
+                  onClick={() => setEditingMaster(false)}
+                  className="text-xs px-3 py-1 rounded border border-black/10 hover:bg-black/5"
+                >
+                  Cancel
+                </button>
+                {masterPrompt.trim() && (
+                  <button
+                    onClick={() => { persistMasterPrompt(""); setEditingMaster(false); }}
+                    className="ml-auto text-xs px-2 py-1 rounded text-red-600 hover:bg-red-50"
+                    title="Clear the master prompt"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-start gap-2">
+              <span className="text-amber-700 mt-0.5" aria-hidden="true">📌</span>
+              <div className="flex-1 min-w-0">
+                <div className="text-[10px] uppercase tracking-wider text-amber-800 font-medium mb-0.5">
+                  Master prompt
+                </div>
+                <p className="leading-relaxed text-ink line-clamp-3 break-words" title={masterPrompt}>
+                  {masterPrompt}
+                </p>
+              </div>
+              <button
+                onClick={() => { setMasterDraft(masterPrompt); setEditingMaster(true); }}
+                className="text-[10px] uppercase tracking-wider text-amber-800 hover:text-ink font-medium"
+              >
+                Edit
+              </button>
+            </div>
+          )}
         </div>
       )}
 

@@ -84,8 +84,17 @@ export interface TrialAvailability {
 }
 
 /** Decide whether `userId` can use the trial pool right now. Cheap to call;
- *  always call BEFORE the model RTT so we don't waste tokens just to refuse. */
-export async function checkAvailability(userId: string, cfg: TrialConfig): Promise<TrialAvailability> {
+ *  always call BEFORE the model RTT so we don't waste tokens just to refuse.
+ *
+ *  `opts.vipBypass` — set when the request carries an `x-seo-vip: 1` header
+ *  (i.e. the visitor was given an "?infinity" pass URL). Skips the per-user
+ *  prompt count check but still enforces the daily $ cap, so a shared URL
+ *  can't nuke our monthly Anthropic spend in a single afternoon. */
+export async function checkAvailability(
+  userId: string,
+  cfg: TrialConfig,
+  opts: { vipBypass?: boolean } = {},
+): Promise<TrialAvailability> {
   const baseline = { userPromptsRemaining: 0, dailySpend: 0, dailyCap: cfg.dailyUsdCap };
   if (!cfg.enabled) return { available: false, reason: "Trial pool is disabled.", ...baseline };
   if (!process.env.TRIAL_ANTHROPIC_API_KEY) {
@@ -96,8 +105,12 @@ export async function checkAvailability(userId: string, cfg: TrialConfig): Promi
     [userId],
   );
   const userPrompts = parseInt(used?.count ?? "0", 10);
-  const userPromptsRemaining = Math.max(0, cfg.maxPerUser - userPrompts);
-  if (userPromptsRemaining === 0) {
+  // VIP gets effectively infinite per-user prompts; report a huge "remaining"
+  // so the UI badge shows "VIP" instead of a fast-decreasing counter.
+  const userPromptsRemaining = opts.vipBypass
+    ? 9999
+    : Math.max(0, cfg.maxPerUser - userPrompts);
+  if (!opts.vipBypass && userPromptsRemaining === 0) {
     return {
       available: false,
       reason: `You've used your ${cfg.maxPerUser} free prompts. Add your own AI key in /settings to keep going.`,
