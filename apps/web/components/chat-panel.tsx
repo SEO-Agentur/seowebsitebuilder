@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api, type ChatMeta } from "@/lib/api";
 import { applyUnifiedDiff } from "@/lib/diff";
+import { readFilesAsPromptBlock, PROMPT_FILE_ACCEPT } from "@/lib/read-file-as-prompt";
 
 interface Message {
   role: "system" | "user" | "assistant";
@@ -154,73 +155,11 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dropHover, setDropHover] = useState(false);
 
-  /** Read a file as UTF-8 text. Caps the *raw* upload at ~10 MB so a binary
-   *  blob doesn't get loaded into the textarea by mistake — but does NOT
-   *  truncate the extracted text. The orchestrator's per-request input-
-   *  token check is the real ceiling and returns a clear 413 with a token
-   *  count if the input is too large for the configured model. */
-  const MAX_DROP_BYTES = 10_000_000;
-  async function readFileAsPrompt(file: File): Promise<string | null> {
-    if (file.size > MAX_DROP_BYTES) {
-      setError(`File too large (${(file.size / 1024 / 1024).toFixed(1)} MB). Raw-upload limit is 10 MB.`);
-      return null;
-    }
-    const name = file.name.toLowerCase();
-    let text: string | null = null;
-
-    try {
-      if (/\.docx$/.test(name)) {
-        // Lazy-import mammoth so it isn't in the initial bundle.
-        const mammoth = await import("mammoth");
-        const buf = await file.arrayBuffer();
-        const result = await mammoth.extractRawText({ arrayBuffer: buf });
-        text = result.value;
-      } else if (/\.doc$/.test(name)) {
-        setError(`Legacy .doc files aren't supported in the browser. Open in Word and save as .docx, then try again.`);
-        return null;
-      } else if (/\.(xlsx|xls|xlsm|xlsb|ods)$/.test(name)) {
-        // SheetJS → CSV-flavored text per sheet, joined with sheet headers.
-        const XLSX = await import("xlsx");
-        const buf = await file.arrayBuffer();
-        const wb = XLSX.read(buf, { type: "array" });
-        const parts: string[] = [];
-        for (const sheetName of wb.SheetNames) {
-          const csv = XLSX.utils.sheet_to_csv(wb.Sheets[sheetName]!);
-          if (csv.trim()) parts.push(`# Sheet: ${sheetName}\n${csv.trim()}`);
-        }
-        text = parts.join("\n\n");
-      } else {
-        // Plain text path — same allowlist as before, broadened slightly.
-        const okType = !file.type
-          || /^text\//.test(file.type)
-          || /^application\/(json|xml|javascript|x-yaml|toml|x-typescript|x-sh|csv)$/.test(file.type);
-        const okExt = /\.(txt|md|markdown|html|htm|css|scss|less|js|jsx|ts|tsx|json|yml|yaml|toml|xml|svg|astro|php|sh|bash|env|conf|ini|csv|tsv|log|rtf)$/i.test(name);
-        if (!okType && !okExt) {
-          setError(`"${file.name}" isn't a supported type. Drop a .md / .txt / .docx / .xlsx / .csv / source file.`);
-          return null;
-        }
-        text = await file.text();
-      }
-    } catch (err: any) {
-      setError(`Couldn't read ${file.name}: ${err?.message || err}`);
-      return null;
-    }
-
-    if (text === null) return null;
-    return text.replace(/\r\n/g, "\n").trim();
-  }
-
   async function ingestFiles(files: FileList | File[]) {
-    const arr = Array.from(files);
-    if (arr.length === 0) return;
-    const parts: string[] = [];
-    for (const f of arr) {
-      const text = await readFileAsPrompt(f);
-      if (text === null) return; // already errored
-      parts.push(`--- ${f.name} ---\n${text.trim()}`);
-    }
-    const block = parts.join("\n\n");
-    setInput((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${block}` : block));
+    if (!files || (files as FileList).length === 0) return;
+    const r = await readFilesAsPromptBlock(files);
+    if (!r.ok) { setError(r.error); return; }
+    setInput((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${r.text}` : r.text));
     setError(null);
   }
 
@@ -610,7 +549,7 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".txt,.md,.markdown,.html,.htm,.css,.scss,.less,.js,.jsx,.ts,.tsx,.json,.yml,.yaml,.toml,.xml,.svg,.astro,.php,.sh,.bash,.env,.conf,.ini,.csv,.tsv,.log,.rtf,.docx,.xls,.xlsx,.xlsm,.xlsb,.ods,text/*,application/json,application/yaml,application/toml,application/xml,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet"
+          accept={PROMPT_FILE_ACCEPT}
           onChange={onPickFile}
           className="hidden"
           aria-label="Attach text file"
