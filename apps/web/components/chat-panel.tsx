@@ -130,6 +130,56 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
   const [applying, setApplying] = useState(false);
   const [availableKeys, setAvailableKeys] = useState<ProviderKey[] | null>(null);
   const autoSentRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dropHover, setDropHover] = useState(false);
+
+  /** Read a file as UTF-8 text. Caps at ~500 KB so we don't load a binary
+   *  blob into the textarea by mistake (and so the input still fits the
+   *  trial pool's ~1800-token input cap once tokenised). */
+  const MAX_DROP_BYTES = 500_000;
+  async function readFileAsPrompt(file: File): Promise<string | null> {
+    if (file.size > MAX_DROP_BYTES) {
+      setError(`File too large (${(file.size / 1024).toFixed(0)} KB). Limit is 500 KB.`);
+      return null;
+    }
+    // Reject obvious binary types early — they'd render as garbage in the
+    // textarea. Source-code / markdown / json / yaml / config files pass.
+    const okType = !file.type
+      || /^text\//.test(file.type)
+      || /^application\/(json|xml|javascript|x-yaml|toml|x-typescript|x-sh)$/.test(file.type);
+    const okExt = /\.(txt|md|markdown|html|htm|css|scss|less|js|jsx|ts|tsx|json|yml|yaml|toml|xml|svg|astro|php|sh|bash|env|conf|ini|csv|tsv)$/i.test(file.name);
+    if (!okType && !okExt) {
+      setError(`"${file.name}" doesn't look like text. Drop a .md / .txt / source file.`);
+      return null;
+    }
+    return await file.text();
+  }
+
+  async function ingestFiles(files: FileList | File[]) {
+    const arr = Array.from(files);
+    if (arr.length === 0) return;
+    const parts: string[] = [];
+    for (const f of arr) {
+      const text = await readFileAsPrompt(f);
+      if (text === null) return; // already errored
+      parts.push(`--- ${f.name} ---\n${text.trim()}`);
+    }
+    const block = parts.join("\n\n");
+    setInput((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${block}` : block));
+    setError(null);
+  }
+
+  function onPickFile(e: React.ChangeEvent<HTMLInputElement>) {
+    if (e.target.files) ingestFiles(e.target.files);
+    // Clear so the same file can be dropped again
+    e.target.value = "";
+  }
+
+  function onDropFile(e: React.DragEvent) {
+    e.preventDefault();
+    setDropHover(false);
+    if (e.dataTransfer.files?.length) ingestFiles(e.dataTransfer.files);
+  }
   const [selectedProvider, setSelectedProvider] = useState<string | null>(null);
   const [lastMeta, setLastMeta] = useState<ChatMeta | null>(null);
   const [trialExhausted, setTrialExhausted] = useState(false);
@@ -399,8 +449,27 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
 
       <form
         onSubmit={(e) => { e.preventDefault(); send(); }}
-        className="border-t border-black/5 p-3"
+        onDragOver={(e) => { e.preventDefault(); setDropHover(true); }}
+        onDragEnter={(e) => { e.preventDefault(); setDropHover(true); }}
+        onDragLeave={() => setDropHover(false)}
+        onDrop={onDropFile}
+        onPaste={(e) => {
+          if (e.clipboardData.files && e.clipboardData.files.length > 0) {
+            e.preventDefault();
+            ingestFiles(e.clipboardData.files);
+          }
+        }}
+        className={`border-t border-black/5 p-3 ${dropHover ? "bg-accent/5 ring-2 ring-accent ring-inset" : ""}`}
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept=".txt,.md,.markdown,.html,.htm,.css,.scss,.less,.js,.jsx,.ts,.tsx,.json,.yml,.yaml,.toml,.xml,.svg,.astro,.php,.sh,.bash,.env,.conf,.ini,.csv,.tsv,text/*,application/json,application/yaml,application/toml,application/xml"
+          onChange={onPickFile}
+          className="hidden"
+          aria-label="Attach text file"
+        />
         <div className="relative">
           <textarea
             value={input}
@@ -408,14 +477,29 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); }
             }}
-            placeholder={streaming ? "Streaming…" : "Describe a change. Cmd/Ctrl+Enter to send."}
+            placeholder={
+              dropHover
+                ? "Drop to attach as prompt…"
+                : streaming
+                  ? "Streaming…"
+                  : "Describe a change, or drop a .md/.txt file. Cmd/Ctrl+Enter to send."
+            }
             disabled={streaming}
             rows={3}
             className="w-full text-sm border border-black/10 rounded-md px-3 py-2 outline-none focus:border-accent resize-none disabled:bg-black/5"
           />
         </div>
-        <div className="flex justify-between items-center mt-2">
-          <span className="text-xs text-muted">Cmd/Ctrl+Enter to send</span>
+        <div className="flex justify-between items-center mt-2 gap-2">
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={streaming}
+            title="Attach a .md/.txt/source file as the prompt"
+            className="text-xs px-2 py-1.5 rounded border border-black/10 hover:bg-black/5 text-muted disabled:opacity-50"
+          >
+            + Attach
+          </button>
+          <span className="text-xs text-muted flex-1 truncate">Drop a file, paste a file, or Cmd/Ctrl+Enter to send</span>
           {streaming ? (
             <button type="button" onClick={stop} className="text-xs px-3 py-1.5 rounded border border-black/10 hover:bg-black/5">Stop</button>
           ) : (
