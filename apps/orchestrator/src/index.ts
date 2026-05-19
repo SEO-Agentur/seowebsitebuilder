@@ -38,7 +38,7 @@ app.use(cors({ origin: true, credentials: true }));
 // be verified. Mount it before express.json() consumes the body.
 mountWebhook(app);
 
-app.use(express.json({ limit: "5mb" }));
+app.use(express.json({ limit: "25mb" }));
 
 // Promote ?token= query param into Authorization header. Needed by routes
 // that get hit by browser <a> clicks (notably the .zip export — links can't

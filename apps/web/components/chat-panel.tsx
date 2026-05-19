@@ -154,15 +154,15 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dropHover, setDropHover] = useState(false);
 
-  /** Read a file as UTF-8 text. Caps at ~5 MB raw so a typical .docx /
-   *  .xlsx fits, but a binary blob doesn't get loaded into the textarea by
-   *  mistake. After parsing, the extracted text gets sliced to ~20k chars
-   *  so it still fits in a reasonable trial-pool input window. */
-  const MAX_DROP_BYTES = 5_000_000;
-  const MAX_EXTRACTED_CHARS = 20_000;
+  /** Read a file as UTF-8 text. Caps the *raw* upload at ~10 MB so a binary
+   *  blob doesn't get loaded into the textarea by mistake — but does NOT
+   *  truncate the extracted text. The orchestrator's per-request input-
+   *  token check is the real ceiling and returns a clear 413 with a token
+   *  count if the input is too large for the configured model. */
+  const MAX_DROP_BYTES = 10_000_000;
   async function readFileAsPrompt(file: File): Promise<string | null> {
     if (file.size > MAX_DROP_BYTES) {
-      setError(`File too large (${(file.size / 1024).toFixed(0)} KB). Limit is 5 MB.`);
+      setError(`File too large (${(file.size / 1024 / 1024).toFixed(1)} MB). Raw-upload limit is 10 MB.`);
       return null;
     }
     const name = file.name.toLowerCase();
@@ -207,11 +207,7 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
     }
 
     if (text === null) return null;
-    text = text.replace(/\r\n/g, "\n").trim();
-    if (text.length > MAX_EXTRACTED_CHARS) {
-      text = text.slice(0, MAX_EXTRACTED_CHARS) + `\n\n[…truncated, original was ${text.length.toLocaleString()} chars]`;
-    }
-    return text;
+    return text.replace(/\r\n/g, "\n").trim();
   }
 
   async function ingestFiles(files: FileList | File[]) {
