@@ -154,26 +154,64 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [dropHover, setDropHover] = useState(false);
 
-  /** Read a file as UTF-8 text. Caps at ~500 KB so we don't load a binary
-   *  blob into the textarea by mistake (and so the input still fits the
-   *  trial pool's ~1800-token input cap once tokenised). */
-  const MAX_DROP_BYTES = 500_000;
+  /** Read a file as UTF-8 text. Caps at ~5 MB raw so a typical .docx /
+   *  .xlsx fits, but a binary blob doesn't get loaded into the textarea by
+   *  mistake. After parsing, the extracted text gets sliced to ~20k chars
+   *  so it still fits in a reasonable trial-pool input window. */
+  const MAX_DROP_BYTES = 5_000_000;
+  const MAX_EXTRACTED_CHARS = 20_000;
   async function readFileAsPrompt(file: File): Promise<string | null> {
     if (file.size > MAX_DROP_BYTES) {
-      setError(`File too large (${(file.size / 1024).toFixed(0)} KB). Limit is 500 KB.`);
+      setError(`File too large (${(file.size / 1024).toFixed(0)} KB). Limit is 5 MB.`);
       return null;
     }
-    // Reject obvious binary types early — they'd render as garbage in the
-    // textarea. Source-code / markdown / json / yaml / config files pass.
-    const okType = !file.type
-      || /^text\//.test(file.type)
-      || /^application\/(json|xml|javascript|x-yaml|toml|x-typescript|x-sh)$/.test(file.type);
-    const okExt = /\.(txt|md|markdown|html|htm|css|scss|less|js|jsx|ts|tsx|json|yml|yaml|toml|xml|svg|astro|php|sh|bash|env|conf|ini|csv|tsv)$/i.test(file.name);
-    if (!okType && !okExt) {
-      setError(`"${file.name}" doesn't look like text. Drop a .md / .txt / source file.`);
+    const name = file.name.toLowerCase();
+    let text: string | null = null;
+
+    try {
+      if (/\.docx$/.test(name)) {
+        // Lazy-import mammoth so it isn't in the initial bundle.
+        const mammoth = await import("mammoth");
+        const buf = await file.arrayBuffer();
+        const result = await mammoth.extractRawText({ arrayBuffer: buf });
+        text = result.value;
+      } else if (/\.doc$/.test(name)) {
+        setError(`Legacy .doc files aren't supported in the browser. Open in Word and save as .docx, then try again.`);
+        return null;
+      } else if (/\.(xlsx|xls|xlsm|xlsb|ods)$/.test(name)) {
+        // SheetJS → CSV-flavored text per sheet, joined with sheet headers.
+        const XLSX = await import("xlsx");
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: "array" });
+        const parts: string[] = [];
+        for (const sheetName of wb.SheetNames) {
+          const csv = XLSX.utils.sheet_to_csv(wb.Sheets[sheetName]!);
+          if (csv.trim()) parts.push(`# Sheet: ${sheetName}\n${csv.trim()}`);
+        }
+        text = parts.join("\n\n");
+      } else {
+        // Plain text path — same allowlist as before, broadened slightly.
+        const okType = !file.type
+          || /^text\//.test(file.type)
+          || /^application\/(json|xml|javascript|x-yaml|toml|x-typescript|x-sh|csv)$/.test(file.type);
+        const okExt = /\.(txt|md|markdown|html|htm|css|scss|less|js|jsx|ts|tsx|json|yml|yaml|toml|xml|svg|astro|php|sh|bash|env|conf|ini|csv|tsv|log|rtf)$/i.test(name);
+        if (!okType && !okExt) {
+          setError(`"${file.name}" isn't a supported type. Drop a .md / .txt / .docx / .xlsx / .csv / source file.`);
+          return null;
+        }
+        text = await file.text();
+      }
+    } catch (err: any) {
+      setError(`Couldn't read ${file.name}: ${err?.message || err}`);
       return null;
     }
-    return await file.text();
+
+    if (text === null) return null;
+    text = text.replace(/\r\n/g, "\n").trim();
+    if (text.length > MAX_EXTRACTED_CHARS) {
+      text = text.slice(0, MAX_EXTRACTED_CHARS) + `\n\n[…truncated, original was ${text.length.toLocaleString()} chars]`;
+    }
+    return text;
   }
 
   async function ingestFiles(files: FileList | File[]) {
@@ -576,7 +614,7 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".txt,.md,.markdown,.html,.htm,.css,.scss,.less,.js,.jsx,.ts,.tsx,.json,.yml,.yaml,.toml,.xml,.svg,.astro,.php,.sh,.bash,.env,.conf,.ini,.csv,.tsv,text/*,application/json,application/yaml,application/toml,application/xml"
+          accept=".txt,.md,.markdown,.html,.htm,.css,.scss,.less,.js,.jsx,.ts,.tsx,.json,.yml,.yaml,.toml,.xml,.svg,.astro,.php,.sh,.bash,.env,.conf,.ini,.csv,.tsv,.log,.rtf,.docx,.xls,.xlsx,.xlsm,.xlsb,.ods,text/*,application/json,application/yaml,application/toml,application/xml,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet"
           onChange={onPickFile}
           className="hidden"
           aria-label="Attach text file"
@@ -593,7 +631,7 @@ export function ChatPanel({ projectId, framework, backend, files, readFile, appl
                 ? "Drop to attach as prompt…"
                 : streaming
                   ? "Streaming…"
-                  : "Describe a change, or drop a .md/.txt file. Cmd/Ctrl+Enter to send."
+                  : "Describe a change, or drop .md/.txt/.docx/.xlsx/.csv. Cmd/Ctrl+Enter to send."
             }
             disabled={streaming}
             rows={3}
